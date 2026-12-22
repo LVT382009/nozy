@@ -21,6 +21,8 @@ export interface ProviderChoice {
   hasKey: boolean;
   baseUrl: string;
   model: string;
+  /** Custom OpenAI-compatible setup: ask for base URL and model before the key. */
+  setup?: boolean;
 }
 
 export interface ModelChoice {
@@ -34,7 +36,7 @@ export type Overlay =
   | { kind: "model"; index: number }
   | { kind: "resume"; index: number }
   | { kind: "prompts"; index: number }
-  | { kind: "provider"; stage: "pick" | "key" | "testing"; providerIndex: number; key: string; error?: string }
+  | { kind: "provider"; stage: "pick" | "url" | "model" | "key" | "testing"; providerIndex: number; key: string; baseUrl: string; model: string; error?: string }
   | { kind: "confirm-clear" }
   | { kind: "trust" };
 

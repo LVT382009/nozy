@@ -259,13 +259,28 @@ describe("views", () => {
     expect(frame(baseState({ overlay: { kind: "trust" } })).text).toContain("Trust this project?");
     expect(frame(baseState({ overlay: { kind: "confirm-clear" } })).text).toContain("Start a new session?");
 
-    const provider = baseState({ overlay: { kind: "provider", stage: "pick", providerIndex: 0, key: "" } });
+    const provider = baseState({ overlay: { kind: "provider", stage: "pick", providerIndex: 0, key: "", baseUrl: "", model: "" } });
     provider.overlayItems.providers = [
       { name: "openai", needsKey: true, hasKey: false, baseUrl: "https://api.openai.com/v1", model: "gpt-6.3-astra" },
       { name: "ollama", needsKey: false, hasKey: false, baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3-coder" },
+      { name: "openai-compatible", needsKey: true, hasKey: false, baseUrl: "", model: "", setup: true },
     ];
-    expect(frame(provider).text).toContain("Welcome to Nozy — pick a provider");
-    provider.overlay = { kind: "provider", stage: "key", providerIndex: 0, key: "sk-test", error: "Provider returned 401" };
+    const pickFrame = frame(provider);
+    expect(pickFrame.text).toContain("Welcome to Nozy — pick a provider");
+    expect(pickFrame.text).toContain("openai-compatible  add base URL, model, key");
+
+    provider.overlay = { kind: "provider", stage: "url", providerIndex: 2, key: "", baseUrl: "", model: "", error: "Enter a full URL" };
+    const urlFrame = frame(provider);
+    expect(urlFrame.text).toContain("Base URL");
+    expect(urlFrame.text).toContain("https://example.com/v1");
+    expect(urlFrame.text).toContain("Enter a full URL");
+
+    provider.overlay = { kind: "provider", stage: "model", providerIndex: 2, key: "", baseUrl: "https://example.com/v1", model: "my-model" };
+    const modelStage = frame(provider);
+    expect(modelStage.text).toContain("Model");
+    expect(modelStage.text).toContain("my-model");
+
+    provider.overlay = { kind: "provider", stage: "key", providerIndex: 0, key: "sk-test", baseUrl: "", model: "", error: "Provider returned 401" };
     const keyFrame = frame(provider);
     expect(keyFrame.text).toContain("•••••••");
     expect(keyFrame.text).toContain("Provider returned 401");

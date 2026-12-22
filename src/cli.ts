@@ -37,7 +37,7 @@ OPTIONS
   --format text|json|jsonl      Headless output format (default: text)
   --tools read,edit,bash        Tools the model may use: list, all, or none
   --model provider/model        Pick a model, for example anthropic/claude-opus-5-5
-  --provider name               Pick a provider: openai, anthropic, gemini, or one from models.json
+  --provider name               Pick a provider: openai, anthropic, gemini, openai-compatible, or one from models.json
   --cwd path                    Run in another folder
   --max-steps N                 Max model steps per turn (default: 20)
   --yes                         Approve risky tools for this run (never overrides a deny rule)
@@ -57,6 +57,10 @@ TUI KEYS
 
 COMMANDS
   /help  /model [provider/model]  /clear  /compact [focus]  /prompts  /quit
+
+ENV
+  OPENAI_API_KEY · ANTHROPIC_API_KEY · GEMINI_API_KEY
+  OPENAI_COMPATIBLE_BASE_URL and OPENAI_COMPATIBLE_API_KEY for any OpenAI-compatible API
 
 EXIT CODES
   0 done · 1 failure · 2 bad arguments or config · 3 step limit

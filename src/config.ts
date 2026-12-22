@@ -51,7 +51,18 @@ export const DEFAULT_PROVIDERS: Record<string, ProviderConfig> = {
       { id: "gemini-4-neon", contextWindow: 1_000_000 },
     ],
   },
+  // Any OpenAI-compatible endpoint (OpenRouter, Ollama, LM Studio, Groq, ...).
+  // Set the base URL with OPENAI_COMPATIBLE_BASE_URL, the TUI picker, or models.json.
+  "openai-compatible": {
+    name: "openai-compatible",
+    kind: "openai-chat",
+    baseUrl: "",
+    apiKeyEnv: "OPENAI_COMPATIBLE_API_KEY",
+    models: [],
+  },
 };
+
+export const COMPATIBLE_PROVIDER = "openai-compatible";
 
 export interface NozyPaths {
   home: string;
@@ -135,11 +146,18 @@ function readJson(path: string): unknown {
   }
 }
 
-export function loadModels(cwd: string, paths: NozyPaths = nozyPaths(), trusted = isTrusted(cwd, paths)): Record<string, ProviderConfig> {
+export function loadModels(
+  cwd: string,
+  paths: NozyPaths = nozyPaths(),
+  trusted = isTrusted(cwd, paths),
+  env: Record<string, string | undefined> = process.env,
+): Record<string, ProviderConfig> {
   const result: Record<string, ProviderConfig> = {};
   for (const [name, config] of Object.entries(DEFAULT_PROVIDERS)) {
     result[name] = { ...config, models: config.models.map((m) => ({ ...m })) };
   }
+  const envBaseUrl = env.OPENAI_COMPATIBLE_BASE_URL?.trim();
+  if (envBaseUrl) result[COMPATIBLE_PROVIDER]!.baseUrl = envBaseUrl;
 
   const merge = (file: string): void => {
     const raw = readJson(file);
@@ -195,6 +213,31 @@ function applyModelsFile(target: Record<string, ProviderConfig>, file: ModelsFil
   }
 }
 
+/** Save an OpenAI-compatible endpoint (base URL + model) to ~/.nozy/models.json. */
+export function saveCompatibleModel(
+  baseUrl: string,
+  model: string,
+  paths: NozyPaths = nozyPaths(),
+  contextWindow = 128_000,
+): void {
+  const raw = readJson(paths.modelsFile);
+  let providers: Record<string, Record<string, unknown>> = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const existing = (raw as { providers?: unknown }).providers;
+    if (existing && typeof existing === "object" && !Array.isArray(existing)) providers = { ...(existing as Record<string, Record<string, unknown>>) };
+  }
+  const previous = providers[COMPATIBLE_PROVIDER];
+  const prev = previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {};
+  providers[COMPATIBLE_PROVIDER] = {
+    ...prev,
+    baseUrl,
+    apiKeyEnv: typeof prev.apiKeyEnv === "string" ? prev.apiKeyEnv : DEFAULT_PROVIDERS[COMPATIBLE_PROVIDER]!.apiKeyEnv,
+    models: [{ id: model, contextWindow }],
+  };
+  mkdirSync(paths.nozyDir, { recursive: true });
+  writeFileSync(paths.modelsFile, `${JSON.stringify({ providers }, null, 2)}\n`, "utf8");
+}
+
 export function loadSavedConfig(paths: NozyPaths = nozyPaths()): SavedConfig {
   const raw = readJson(paths.configFile);
   if (raw === undefined) return {};
@@ -229,7 +272,7 @@ export interface ResolveOptions {
 export function resolveModel(options: ResolveOptions): ResolvedModel {
   const env = options.env ?? process.env;
   const paths = options.paths ?? nozyPaths(env);
-  const providers = loadModels(options.cwd, paths, isTrusted(options.cwd, paths));
+  const providers = loadModels(options.cwd, paths, isTrusted(options.cwd, paths), env);
   const saved = loadSavedConfig(paths);
 
   let providerName = options.providerName ?? (env.NOZY_PROVIDER?.trim() || undefined) ?? saved.provider;
@@ -264,7 +307,7 @@ export function resolveModel(options: ResolveOptions): ResolvedModel {
       "NO_PROVIDER",
       "No model provider is configured.",
       2,
-      "Set OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY, or pass --provider. You can also run nozy once in a terminal to pick one.",
+      "Set OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or OPENAI_COMPATIBLE_API_KEY, or pass --provider. You can also run nozy once in a terminal to pick one.",
     );
   }
 
@@ -272,6 +315,7 @@ export function resolveModel(options: ResolveOptions): ResolvedModel {
   if (!provider) {
     throw new NozyError("UNKNOWN_PROVIDER", `Unknown provider "${providerName}".`, 2, `Available providers: ${Object.keys(providers).join(", ")}.`);
   }
+  if (provider.baseUrl === "") throw missingBaseUrl(providerName);
 
   // If no model was given, find a bare model id across providers, then use saved config or provider default.
   if (!modelId && !spec) modelId = saved.model;
@@ -289,14 +333,19 @@ export function resolveModel(options: ResolveOptions): ResolvedModel {
       }
     }
   }
+  if (!model && modelId && provider.kind === "openai-chat" && provider.baseUrl !== "") {
+    // Any model name works on an OpenAI-compatible endpoint; models.json is not required.
+    model = { id: modelId, contextWindow: 128_000 };
+  }
   if (!model) {
     model = provider.models[0];
   }
   if (!model) {
-    throw new NozyError("NO_MODEL", `Provider "${providerName}" has no models.`, 2, `Add a model to "${providerName}" in models.json.`);
+    throw new NozyError("NO_MODEL", `Provider "${providerName}" has no models.`, 2, `Pass --model <id>, or add a model to "${providerName}" in models.json.`);
   }
 
   const active = providers[providerName]!;
+  if (active.baseUrl === "") throw missingBaseUrl(providerName);
   const apiKey = (active.apiKeyEnv ? env[active.apiKeyEnv] : undefined) ?? saved.keys?.[providerName] ?? "";
   if (!apiKey && !isLocalUrl(active.baseUrl)) {
     throw new NozyError(
@@ -308,6 +357,15 @@ export function resolveModel(options: ResolveOptions): ResolvedModel {
   }
 
   return { providerName, provider: active, model, apiKey };
+}
+
+function missingBaseUrl(providerName: string): NozyError {
+  return new NozyError(
+    "CONFIG_INVALID",
+    `Provider "${providerName}" has no base URL.`,
+    2,
+    "Set OPENAI_COMPATIBLE_BASE_URL, add baseUrl in ~/.nozy/models.json, or run nozy in a terminal to add an OpenAI-compatible API.",
+  );
 }
 
 // ---------- policy ----------

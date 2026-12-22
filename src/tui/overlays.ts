@@ -132,11 +132,23 @@ export function drawOverlay(screen: Screen, state: AppState): void {
       const items = state.overlayItems.providers;
       if (overlay.stage === "pick") {
         const body: ModalLine[] = items.map((p, i) => ({
-          text: `${p.name}  ${p.hasKey ? "key found" : p.needsKey ? "needs key" : "local, no key"}`,
+          text: p.setup ? `${p.name}  add base URL, model, key` : `${p.name}  ${p.hasKey ? "key found" : p.needsKey ? "needs key" : "local, no key"}`,
           style: { fg: "text" },
           selected: i === overlay.providerIndex,
         }));
         modal(screen, "Welcome to Nozy — pick a provider", body, "↑↓ move · Enter choose · Esc quit");
+      } else if (overlay.stage === "url" || overlay.stage === "model") {
+        const isUrl = overlay.stage === "url";
+        const value = isUrl ? overlay.baseUrl : overlay.model;
+        const body: ModalLine[] = [
+          { text: "Provider: openai-compatible", style: { fg: "text" } },
+          isUrl
+            ? { text: "Enter the base URL of the OpenAI-compatible API.", style: { fg: "muted" } }
+            : { text: "Enter the model id that this endpoint serves.", style: { fg: "muted" } },
+          { text: value === "" ? (isUrl ? "https://example.com/v1" : "(empty)") : value, style: { fg: "text", bold: true } },
+        ];
+        if (overlay.error) body.push({ text: `Error: ${overlay.error}`, style: { fg: "error" } });
+        modal(screen, isUrl ? "Base URL" : "Model", body, "Enter continue · Esc back");
       } else if (overlay.stage === "key") {
         const p = items[overlay.providerIndex];
         const masked = overlay.key === "" ? "" : "•".repeat(Math.min(overlay.key.length, 48));

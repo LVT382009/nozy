@@ -4,14 +4,17 @@ import { Terminal, type Key } from "./terminal.ts";
 import { drawFrame } from "./views.ts";
 import { createInitialState, type AppState, type Block, type ProviderChoice, type ToolBlock } from "./state.ts";
 import {
+  COMPATIBLE_PROVIDER,
   hasProjectConfig,
   isLocalUrl,
   isTrusted,
   loadModels,
   loadSavedConfig,
+  saveCompatibleModel,
   saveSavedConfig,
   trustProject,
   type NozyPaths,
+  type ProviderConfig,
 } from "../config.ts";
 import { AgentRuntime } from "../runtime.ts";
 import { createProvider } from "../providers/index.ts";
@@ -533,7 +536,7 @@ class App {
     const items = this.state.overlayItems.providers;
     if (overlay.stage === "testing") return; // wait for the test to finish
     if (key.name === "escape" || key.name === "ctrl-c") {
-      if (overlay.stage === "key") {
+      if (overlay.stage !== "pick") {
         overlay.stage = "pick";
         overlay.key = "";
         overlay.error = undefined;
@@ -547,7 +550,7 @@ class App {
         if (!this.exited) {
           this.exited = true;
           if (this.spinnerTimer) clearInterval(this.spinnerTimer);
-          process.stderr.write("ERROR: No model provider configured.\nNext step: set OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY, then run nozy again.\n");
+          process.stderr.write("ERROR: No model provider configured.\nNext step: set OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, or OPENAI_COMPATIBLE_API_KEY, then run nozy again.\n");
           this.resolveExit?.(2);
         }
       }
@@ -560,10 +563,19 @@ class App {
       } else if (key.name === "enter") {
         const picked = items[overlay.providerIndex];
         if (!picked) return;
-        if (!picked.needsKey && picked.hasKey === false) {
+        if (picked.setup) {
+          overlay.stage = "url";
+          overlay.baseUrl = picked.baseUrl;
+          overlay.model = picked.model;
+          overlay.key = "";
+          overlay.error = undefined;
+          this.render();
+        } else if (!picked.needsKey && picked.hasKey === false) {
           void this.saveProviderAndContinue(picked.name, "");
         } else {
           overlay.stage = "key";
+          overlay.baseUrl = picked.baseUrl;
+          overlay.model = picked.model;
           overlay.key = "";
           overlay.error = undefined;
           this.render();
@@ -571,35 +583,69 @@ class App {
       }
       return;
     }
-    // stage "key"
+    // stages "url", "model", and "key"
+    const field = overlay.stage === "url" ? "baseUrl" : overlay.stage === "model" ? "model" : "key";
+    let value = overlay[field];
     if (key.name === "char" && key.text) {
-      if (overlay.key.length < 500) overlay.key += key.text;
+      if (value.length < 500) value += key.text;
       overlay.error = undefined;
     } else if (key.name === "paste" && key.text) {
-      overlay.key = (overlay.key + key.text.trim()).slice(0, 500);
+      value = (value + key.text.trim()).slice(0, 500);
+      overlay.error = undefined;
     } else if (key.name === "backspace") {
-      overlay.key = overlay.key.slice(0, -1);
+      value = value.slice(0, -1);
     } else if (key.name === "enter") {
+      if (overlay.stage === "url") {
+        const url = value.trim();
+        if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+          overlay.error = "Enter a full URL that starts with http:// or https://";
+          this.render();
+          return;
+        }
+        overlay.baseUrl = url;
+        overlay.error = undefined;
+        overlay.stage = "model";
+        this.render();
+        return;
+      }
+      if (overlay.stage === "model") {
+        const model = value.trim();
+        if (model === "") {
+          overlay.error = "Enter a model id.";
+          this.render();
+          return;
+        }
+        overlay.model = model;
+        overlay.error = undefined;
+        const picked = items[overlay.providerIndex];
+        if (picked) picked.needsKey = !isLocalUrl(overlay.baseUrl);
+        overlay.stage = "key";
+        this.render();
+        return;
+      }
       const picked = items[overlay.providerIndex];
       if (!picked) return;
-      if (overlay.key.trim() === "" && picked.needsKey) {
+      if (value.trim() === "" && picked.needsKey) {
         overlay.error = "Paste an API key first.";
         this.render();
         return;
       }
-      void this.testAndSave(picked, overlay.key.trim());
+      overlay.key = value;
+      void this.testAndSave(picked, value.trim());
       return;
     }
+    overlay[field] = value;
     this.render();
   }
 
   private async testAndSave(picked: ProviderChoice, key: string): Promise<void> {
     const overlay = this.state.overlay;
     if (!overlay || overlay.kind !== "provider") return;
+    const setup = picked.setup ? { baseUrl: overlay.baseUrl, model: overlay.model } : undefined;
     overlay.stage = "testing";
     overlay.error = undefined;
     this.render();
-    const result = await testKey(this.options.cwd, this.options.paths, picked, key);
+    const result = await testKey(this.options.cwd, this.options.paths, picked, key, setup);
     const current = this.state.overlay;
     if (!current || current.kind !== "provider") return;
     if (!result.ok) {
@@ -607,6 +653,16 @@ class App {
       current.error = result.message ?? "The key test failed.";
       this.render();
       return;
+    }
+    if (setup) {
+      try {
+        saveCompatibleModel(setup.baseUrl, setup.model, this.options.paths);
+      } catch (error) {
+        this.pushError(error);
+        this.state.overlay = undefined;
+        this.render();
+        return;
+      }
     }
     await this.saveProviderAndContinue(picked.name, key);
   }
@@ -637,9 +693,11 @@ class App {
       hasKey: Boolean((config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined) || saved.keys?.[name]),
       baseUrl: config.baseUrl,
       model: config.models[0]?.id ?? "",
+      // The OpenAI-compatible provider needs a base URL and model before it can run.
+      ...(name === COMPATIBLE_PROVIDER && (config.baseUrl === "" || config.models.length === 0) ? { setup: true } : {}),
     }));
     this.state.overlayItems.providers = items;
-    this.state.overlay = { kind: "provider", stage: "pick", providerIndex: 0, key: "" };
+    this.state.overlay = { kind: "provider", stage: "pick", providerIndex: 0, key: "", baseUrl: "", model: "" };
     this.render();
   }
 
@@ -862,10 +920,20 @@ function gitInfoSafe(cwd: string): { branch: string; dirty: boolean } | undefine
   }
 }
 
-async function testKey(cwd: string, paths: NozyPaths, picked: ProviderChoice, key: string): Promise<{ ok: boolean; message?: string }> {
+async function testKey(cwd: string, paths: NozyPaths, picked: ProviderChoice, key: string, custom?: { baseUrl: string; model: string }): Promise<{ ok: boolean; message?: string }> {
   try {
-    const models = loadModels(cwd, paths, isTrusted(cwd, paths));
-    const config = models[picked.name];
+    let config: ProviderConfig | undefined;
+    if (custom) {
+      config = {
+        name: COMPATIBLE_PROVIDER,
+        kind: "openai-chat",
+        baseUrl: custom.baseUrl,
+        apiKeyEnv: "OPENAI_COMPATIBLE_API_KEY",
+        models: [{ id: custom.model, contextWindow: 128_000 }],
+      };
+    } else {
+      config = loadModels(cwd, paths, isTrusted(cwd, paths))[picked.name];
+    }
     if (!config) return { ok: false, message: `Unknown provider ${picked.name}.` };
     const provider = createProvider(config, key);
     const model = config.models[0]?.id;

@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadEnv, makeTempProject, responsesStream, writeModelsOverride, type TempProject } from "./helpers.ts";
+import { dataEvent, loadEnv, makeTempProject, responsesStream, sseResponse, writeModelsOverride, type TempProject } from "./helpers.ts";
 import { AgentRuntime } from "../src/runtime.ts";
 import { createToolRegistry, decideTool, runTool, type ToolContext } from "../src/tools/index.ts";
-import { DEFAULT_POLICY, isSimpleShellCommand, loadPolicy, nozyPaths, trustProject, type Policy } from "../src/config.ts";
+import { DEFAULT_POLICY, isSimpleShellCommand, loadPolicy, nozyPaths, resolveModel, saveCompatibleModel, trustProject, type Policy } from "../src/config.ts";
 import { appendEvent, createSession, loadSession, rebuildMessages, listSessions } from "../src/session.ts";
 import { parseHookFile, expandPrompt, expandPromptCommand, loadHooks } from "../src/hooks.ts";
 import { runHeadless } from "../src/headless.ts";
@@ -15,6 +15,7 @@ import { buildSystemPrompt, shellNote } from "../src/prompt.ts";
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl = "";
 let respond: () => Response;
+let chatRespond: () => Response = () => new Response("not found", { status: 404 });
 let requests: any[] = [];
 
 beforeAll(() => {
@@ -26,6 +27,7 @@ beforeAll(() => {
       const body = await req.json().catch(() => ({}));
       requests.push({ path: url.pathname, body });
       if (url.pathname === "/responses") return respond();
+      if (url.pathname === "/chat/completions") return chatRespond();
       return new Response("not found", { status: 404 });
     },
   });
@@ -425,6 +427,42 @@ describe("agent loop and runtime", () => {
     expect(blocked).toBe(5);
     expect(existsSync(join(temp.cwd, "blocked.txt"))).toBe(false);
     expect(err).toBe("");
+  });
+});
+
+describe("openai-compatible provider", () => {
+  test("uses env base URL and an ad-hoc model through /chat/completions", async () => {
+    chatRespond = () =>
+      sseResponse([
+        dataEvent(JSON.stringify({ choices: [{ delta: { content: "hi from compatible" }, finish_reason: "stop" }] })),
+        dataEvent("[DONE]"),
+      ]);
+    const env = loadEnv(temp.home, { OPENAI_COMPATIBLE_BASE_URL: baseUrl, OPENAI_COMPATIBLE_API_KEY: "ck" });
+    const runtime = new AgentRuntime({ cwd: temp.cwd, env, providerName: "openai-compatible", modelSpec: "vendor/custom-model" });
+    expect(runtime.resolved.provider.kind).toBe("openai-chat");
+    expect(runtime.resolved.model).toEqual({ id: "vendor/custom-model", contextWindow: 128_000 });
+    const result = await runtime.turn("hello", () => {});
+    expect(result.text).toBe("hi from compatible");
+    const req = requests.find((r) => r.path === "/chat/completions");
+    expect(req.body.model).toBe("vendor/custom-model");
+    expect(Array.isArray(req.body.tools)).toBe(true);
+  });
+
+  test("models.json can set base URL and model without kind; missing base URL is a clear error", () => {
+    const paths = nozyPathsFor(temp.home);
+    saveCompatibleModel(baseUrl, "saved-model", paths);
+    const resolved = resolveModel({ cwd: temp.cwd, env: loadEnv(temp.home, { OPENAI_COMPATIBLE_API_KEY: "ck" }), paths, providerName: "openai-compatible" });
+    expect(resolved.provider.kind).toBe("openai-chat");
+    expect(resolved.provider.baseUrl).toBe(baseUrl);
+    expect(resolved.model.id).toBe("saved-model");
+    expect(resolved.apiKey).toBe("ck");
+
+    const bare = makeTempProject();
+    try {
+      expect(() => resolveModel({ cwd: bare.cwd, env: loadEnv(bare.home), providerName: "openai-compatible", modelSpec: "x" })).toThrow("has no base URL");
+    } finally {
+      bare.cleanup();
+    }
   });
 });
 
