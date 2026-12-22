@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.bun-build
+.freebuff/
+.cloud-attachments/
+.env
+.env.*
+*.log
